@@ -3,7 +3,8 @@
 # - @copyright Copyright (c) 2020 René Gieling <github@dartcafe.de>
 # -
 # - @author René Gieling <github@dartcafe.de>
-# - @modified by Playnary <martin@playnary.de>
+# - @modified 2022-23 by Playnary <martin@playnary.de>
+# - @modified 2025-03-27 by Playnary: strict errors, single update:check, skip blank lines, reset update flag per instance
 
 # - @license GNU AGPL version 3 or any later version
 # -
@@ -20,8 +21,9 @@
 # - You should have received a copy of the GNU Affero General Public License
 # - along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-# Autoupdater 0.4 for nextcloud installation of all-inkl.com customers
+# Autoupdater 0.5 for nextcloud installation of all-inkl.com customers
 # This script
+# - @playnary added: streamlines output and errors, occ_run function with strict failure handling
 # - @playnary added: uses customizable php version
 # - sets the memory_limit in .user.ini
 # - @playnary added: sets the upload_max_filesize and max_execution_time in .user.ini
@@ -32,8 +34,8 @@
 # - supports multiple instances in one account
 
 # @Playnary Roadmap for future version:
-# - enabling opCache locally
-# - integration of a remove-backups script to delete the automatic backups after successful core upgrade
+# - enabling opCache locally? -> currently not possible with AllINKL shared server configs
+# - integration of a remove-backups script to delete the automatic backups after successful core upgrade -> exists as seperate script already
 
 # HOW TO:
 # 1. fill in installations.txt
@@ -41,13 +43,11 @@
 # 3. automate this script via cron-job or run it via ssh
 # ! Use it at your own risk !
 
-
-
-# init check variables
-update_available=0
+set -euo pipefail
 
 # define the php version
-php_vs="82"
+php_vs="84"
+php_bin="php${php_vs}"
 
 script_dir=$(dirname "$0")
 # get account directory from username (/www/htdocs/w000000 in the example above)
@@ -59,7 +59,7 @@ account_base="/www/htdocs/${USER//ssh-}"
 # set your installation directory under your root account
 # i.e. if your install directory (nextcloud root) is /www/htdocs/w000000/domain.com/nextcloud
 # then add "domain.com/nextcloud" to the installations.txt
-installations="$script_dir/installations.txt"
+installations="${script_dir}/installations.txt"
 
 # define the php_memory_limit, max_execution_time and upload_max_filesize
 max_execution_time="800"
@@ -77,7 +77,7 @@ function logger()
 
 
 function test_installations() {
-    if [[ ! -f ${installations} ]]; then
+    if [[ ! -f "${installations}" ]]; then
         logger "- installations.txt missing"
         exit 1
 
@@ -87,61 +87,72 @@ function test_installations() {
 }
 
 
+# Run occ with strict failure handling (exits script on non-zero).
+function occ_run() {
+	logger "- run occ $*"
+	if ! "${php_bin}" -d "memory_limit=${php_memory_limit}" "${nc_base}/occ" "$@"; then
+		logger "- ERROR: occ failed: $*"
+		exit 1
+	fi
+}
+
+
 function occ_add_indices()
 {
 	# occ db:add-missing-indices and :add-missing-columns is called blind
-	logger "- run occ db:add-missing-indices"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ db:add-missing-indices
-	logger "- run occ db:add-missing-columns"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ db:add-missing-columns
-	logger "- run occ db:add-missing-primary-keys"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ db:add-missing-primary-keys
-	logger "- run occ -n db:convert-filecache-bigint"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ -n db:convert-filecache-bigint	
-
+	occ_run db:add-missing-indices
+	occ_run db:add-missing-columns
+	occ_run db:add-missing-primary-keys
+	occ_run -n db:convert-filecache-bigint
 }
 
 function set_php_limit()
 {
 	# set memory_limit to $php_memory_limit, if no memory_limit is set
-	if grep -q "memory_limit" $nc_base/.user.ini; then
-		logger "- leave $nc_base/.user.ini untouched, memory_limit is already set"
+	if [[ -f "${nc_base}/.user.ini" ]] && grep -q "memory_limit" "${nc_base}/.user.ini"; then
+		logger "- leave ${nc_base}/.user.ini untouched, memory_limit is already set"
 	else
-		echo "memory_limit=$php_memory_limit" >> $nc_base/.user.ini
-		logger "- $nc_base/.user.ini memory_limit=$php_memory_limit added"
+		echo "memory_limit=${php_memory_limit}" >> "${nc_base}/.user.ini"
+		logger "- ${nc_base}/.user.ini memory_limit=${php_memory_limit} added"
 	fi
 }
 
 function set_uploadsize_executiontime()
 {
 	# set, if is not set
-	if grep -q "upload_max_filesize" $nc_base/.user.ini; then
-		logger "- leave $nc_base/.user.ini untouched, upload_max_filesize is already set"
+	if [[ -f "${nc_base}/.user.ini" ]] && grep -q "upload_max_filesize" "${nc_base}/.user.ini"; then
+		logger "- leave ${nc_base}/.user.ini untouched, upload_max_filesize is already set"
 	else
-		echo "upload_max_filesize=$upload_max_filesize" >> $nc_base/.user.ini
-		logger "- $nc_base/.user.ini upload_max_filesize=$upload_max_filesize added"
+		echo "upload_max_filesize=${upload_max_filesize}" >> "${nc_base}/.user.ini"
+		logger "- ${nc_base}/.user.ini upload_max_filesize=${upload_max_filesize} added"
 	fi
 
-	if grep -q "max_execution_time" $nc_base/.user.ini; then
-		logger "- leave $nc_base/.user.ini untouched, max_execution_time is already set"
+	if [[ -f "${nc_base}/.user.ini" ]] && grep -q "max_execution_time" "${nc_base}/.user.ini"; then
+		logger "- leave ${nc_base}/.user.ini untouched, max_execution_time is already set"
 	else
-		echo "max_execution_time=$max_execution_time" >> $nc_base/.user.ini
-		logger "- $nc_base/.user.ini max_execution_time=$max_execution_time added"
+		echo "max_execution_time=${max_execution_time}" >> "${nc_base}/.user.ini"
+		logger "- ${nc_base}/.user.ini max_execution_time=${max_execution_time} added"
 	fi
 }
 
 
 function occ_update_check() {
+	local check_output
 	logger "- run occ update:check"
-	if php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ update:check | grep -q "Everything up to date"; then
+	check_output=$("${php_bin}" -d "memory_limit=${php_memory_limit}" "${nc_base}/occ" update:check) || {
+		logger "- ERROR: occ update:check failed"
+		exit 1
+	}
+
+	update_available=0
+	if echo "${check_output}" | grep -q "Everything up to date"; then
 	    logger "- NO app or core versions updates available"
-		update_available=0
 	else
 		logger "- Some updates found.."
 		update_available=1
 	fi
 
-	if php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ update:check | grep "Get more information on how to update"; then
+	if echo "${check_output}" | grep "Get more information on how to update"; then
 		logger "- A new Nextcloud version is available."
 		update_available=2
 	fi
@@ -150,95 +161,57 @@ function occ_update_check() {
 function occ_app_update()
 {
 	logger "- Start updating apps"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ app:update --all -n
+	occ_run app:update --all -n
 }
 
 function update_nc_version()
 {
 	# run directly start updater.phar
 	logger "- Start update Nextcloud version directly"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/updater/updater.phar -n
+	if ! "${php_bin}" -d "memory_limit=${php_memory_limit}" "${nc_base}/updater/updater.phar" -n; then
+		logger "- ERROR: updater.phar failed"
+		exit 1
+	fi
 }
 
 function occ_upgrade()
 {
 	# run occ upgrade / alternative way of starting general updater
 	logger "- Start Nextcloud OCC updater"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ upgrade
+	occ_run upgrade
 }
 
 
 function occ_files_scan()
 {
 	logger "- Scan app files and check cache integrity"
-	php$php_vs -d memory_limit=$php_memory_limit $nc_base/occ files:scan-app-data
+	occ_run files:scan-app-data
 }
 
 
-function allow_eval_patch()
-{
-	patch_file=$nc_base/lib/public/AppFramework/Http/ContentSecurityPolicy.php
-	logger "- patching $patch_file"
-	logger "- replace \e[1m\e[95mprotected \e[91m\$evalScriptAllowed \e[95m= \e[32mfalse \e[0mwith \e[1m\e[95mprotected \e[91m\$evalScriptAllowed \e[95m= \e[32mtrue"
-	sed -i 's/protected $evalScriptAllowed = false/protected $evalScriptAllowed = true/g' $patch_file
-}
-
-
-# Not yet implemented:
-# function delete_update_backups ()
-# {
-# 	# Get the directory of the Backups
-# 	SCRIPT_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-# 	folderPath=$SCRIPT_DIR/../nextcloud.playnary.de/data/updater-ocpjqdtfke8c/backups/
-
-# 	# Display the backup folder content and size
-# 	echo " - Folder Content:"
-# 	ls -lA $folderPath
-# 	echo ""
-# 	echo "- Folder Size:" 
-# 	echo $(du -sh $folderPath)
-
-# 	# !Remove prompt for automated behaviour! 
-# 	# Prompt the user for input
-# 	echo -n "Do you want to proceed with deleting the update-backups? (y/n): "
-# 	read response
-
-# 	# Check the user's input
-# 	if [[ $response == "y" ]] ; then
-	 
-# 		# Delete all folders and files in the parent directory
-# 		if rm -r "$SCRIPT_DIR/../nextcloud.playnary.de/data/updater-ocpjqdtfke8c/backups/"; then
-# 			echo "- folder $SCRIPT_DIR succesfully DELETED"
-# 		else
-# 			echo "- could not find or delete folder $SCRIPT_DIR"
-# 		fi
-
-# 	else
-# 	  echo "Backup Deletion aborted."
-
-# 	fi
-
-# }
-
-
-#Script Runtime
+# Script Runtime
 
 test_installations
 #logger "– Script running with \e[96m$installations in $account_base"
 
-while read install_dir; do
-	nc_base=$account_base/$install_dir
+while IFS= read -r install_dir || [[ -n "${install_dir}" ]]; do
+	# Skip empty lines, whitespace-only lines, and # comments
+	[[ "${install_dir}" =~ ^[[:space:]]*$ ]] && continue
+	[[ "${install_dir}" =~ ^[[:space:]]*# ]] && continue
+
+	update_available=0
+	nc_base="${account_base}/${install_dir}"
 
 	logger " "
 	logger "=================================="
-	logger "- nextcloud installation: \e[96m$install_dir"
+	logger "- nextcloud installation: \e[96m${install_dir}"
 	logger "=================================="
-	logger "- account base: \e[32m$account_base"
-	logger "- nextcloud base dir: \e[32m$nc_base"
+	logger "- account base: \e[32m${account_base}"
+	logger "- nextcloud base dir: \e[32m${nc_base}"
 	logger "=================================="
 
-	logger "- chmod 744 $nc_base/occ"
-	chmod 744 $nc_base/occ
+	logger "- chmod 744 ${nc_base}/occ"
+	chmod 744 "${nc_base}/occ"
 
 	set_php_limit
 	set_uploadsize_executiontime
@@ -268,19 +241,4 @@ while read install_dir; do
 
 		fi
 	fi
-done < $installations
-
-
-while read install_dir; do
-	nc_base=$account_base/$install_dir
-
-	logger " "
-	logger "=================================="
-	logger "- nextcloud installation: \e[96m$install_dir"
-	logger "=================================="
-	logger "- account base: \e[32m$account_base"
-	logger "- nextcloud base dir: \e[32m$nc_base"
-	logger "=================================="
-
-	allow_eval_patch
-done <$alloweval
+done < "${installations}"
