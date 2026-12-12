@@ -4,7 +4,10 @@
 # -
 # - @author René Gieling <github@dartcafe.de>
 # - @modified 2022-23 by Playnary <martin@playnary.de>
-# - @modified 2025-03-27 by Playnary: strict errors, single update:check, skip blank lines, reset update flag per instance
+# - @modified 2025-03-27 by Playnary: strict errors, single update:check, skip blank lines, reset update flag per instance, eval removed
+# - @modified 2026-04-01 by Playnary: OPcache in .user.ini (ensure static lines; toggle opcache.enable only)
+# - @modified 2026-12-12 by Playnary: preview size/quality via occ, one-time preview:cleanup when these values change
+# - @modified 2026-12-12 by Playnary: path checks, CRLF-safe installations.txt, DB indices after core update (ideas from dartcafe/all-inkl-nc-updater#6 by galonga)
 
 # - @license GNU AGPL version 3 or any later version
 # -
@@ -21,20 +24,22 @@
 # - You should have received a copy of the GNU Affero General Public License
 # - along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-# Autoupdater 0.5 for nextcloud installation of all-inkl.com customers
+# Autoupdater 0.8 for nextcloud installation of all-inkl.com customers
 # This script
 # - @playnary added: streamlines output and errors, occ_run function with strict failure handling
 # - @playnary added: uses customizable php version
 # - sets the memory_limit in .user.ini
 # - @playnary added: sets the upload_max_filesize and max_execution_time in .user.ini
-# - makes sure, missing indices and columns are added
+# - @playnary added: OPcache lines in .user.ini (static keys ensured once; only opcache.enable toggled each run)
+# - @playnary added: sets preview size, limits and JPEG quality; clears the preview cache once per changed profile
+# - makes sure, missing indices and columns are added (before updates and again after a core update)
 # - updates apps, if available
 # - updates the nextcloud instance
 # - @playnary added: checks file and cache integrity afterwards
 # - supports multiple instances in one account
 
 # @Playnary Roadmap for future version:
-# - enabling opCache locally? -> currently not possible with AllINKL shared server configs
+# - fixing opCache locally? -> currently not possible with AllINKL shared server configs
 # - integration of a remove-backups script to delete the automatic backups after successful core upgrade -> exists as seperate script already
 
 # HOW TO:
@@ -46,7 +51,7 @@
 set -euo pipefail
 
 # define the php version
-php_vs="84"
+php_vs="85"
 php_bin="php${php_vs}"
 
 script_dir=$(dirname "$0")
@@ -66,6 +71,20 @@ max_execution_time="800"
 upload_max_filesize="2048M"
 php_memory_limit="1024M"
 
+# OPcache in Nextcloud root .user.ini: static opcache.* lines are appended once if missing;
+# each run only forces opcache.enable to 1 or 0 (see enable_opcache_in_user_ini).
+# Currently allInkl uses opcache.* in .user.ini; but it is not configured properly. To prevent error-messages, toggle off.
+enable_opcache_in_user_ini=0
+
+# Previews: the Photos app/viewer shows previews, never the original file.
+# Sizes in pixels, limits in MB. preview_jpeg_quality is app config (core ignores it in config.php).
+# Every viewed image gets a stored max preview, so larger values cost disk space.
+preview_max_x=1024
+preview_max_y=1024
+preview_max_memory=1024
+preview_max_filesize_image=256
+preview_jpeg_quality=75
+
 
 function logger()
 {
@@ -84,6 +103,25 @@ function test_installations() {
        else
        	logger "- installations.txt found"
     fi
+}
+
+
+# Stop before anything is changed if the configured path is not a Nextcloud root.
+function check_installation() {
+	case "/${install_dir}/" in
+		//*|*/../*)
+			logger "- ERROR: path must be relative and stay below ${account_base}: ${install_dir}"
+			exit 1
+			;;
+	esac
+
+	local required
+	for required in occ config/config.php updater/updater.phar; do
+		if [[ ! -f "${nc_base}/${required}" ]]; then
+			logger "- ERROR: ${nc_base}/${required} not found, check installations.txt"
+			exit 1
+		fi
+	done
 }
 
 
@@ -136,6 +174,53 @@ function set_uploadsize_executiontime()
 }
 
 
+# Append one line to .user.ini if no line matches the extended regex (key at line start).
+function user_ini_ensure_line() {
+	local f="$1"
+	local pattern="$2"
+	local line="$3"
+	if [[ -f "$f" ]] && grep -qE "${pattern}" "$f"; then
+		return 0
+	fi
+	echo "${line}" >> "$f"
+}
+
+
+# Set opcache.enable to 0 or 1 (replace existing line or append).
+function user_ini_set_opcache_enable() {
+	local f="$1"
+	local val="$2"
+	if [[ -f "$f" ]] && grep -qE '^[[:space:]]*opcache\.enable[[:space:]]*=' "$f"; then
+		local tmp
+		tmp=$(mktemp "${f}.tmp.XXXXXX")
+		sed -E 's/^[[:space:]]*opcache\.enable[[:space:]]*=.*/opcache.enable = '"${val}"'/' "$f" > "${tmp}"
+		mv "${tmp}" "$f"
+	else
+		echo "opcache.enable = ${val}" >> "$f"
+	fi
+}
+
+
+function set_opcache_user_ini() {
+	local f="${nc_base}/.user.ini"
+	local en
+	if [[ "${enable_opcache_in_user_ini}" == "1" ]]; then
+		en=1
+	else
+		en=0
+	fi
+
+	user_ini_ensure_line "$f" '^[[:space:]]*opcache\.interned_strings_buffer[[:space:]]*=' "opcache.interned_strings_buffer = 8"
+	user_ini_ensure_line "$f" '^[[:space:]]*opcache\.max_accelerated_files[[:space:]]*=' "opcache.max_accelerated_files = 10000"
+	user_ini_ensure_line "$f" '^[[:space:]]*opcache\.memory_consumption[[:space:]]*=' "opcache.memory_consumption = 256"
+	user_ini_ensure_line "$f" '^[[:space:]]*opcache\.save_comments[[:space:]]*=' "opcache.save_comments = 1"
+	user_ini_ensure_line "$f" '^[[:space:]]*opcache\.revalidate_freq[[:space:]]*=' "opcache.revalidate_freq = 1"
+
+	user_ini_set_opcache_enable "$f" "${en}"
+	logger "- ${f}: OPcache directives ensured, opcache.enable = ${en}"
+}
+
+
 function occ_update_check() {
 	local check_output
 	logger "- run occ update:check"
@@ -168,7 +253,9 @@ function update_nc_version()
 {
 	# run directly start updater.phar
 	logger "- Start update Nextcloud version directly"
-	if ! "${php_bin}" -d "memory_limit=${php_memory_limit}" "${nc_base}/updater/updater.phar" -n; then
+	# updater.phar (stable35) still calls curl_close(), deprecated since PHP 8.5 and without effect;
+	# fixed upstream in nextcloud/updater master. Hide deprecations only, keep all other messages.
+	if ! "${php_bin}" -d "memory_limit=${php_memory_limit}" -d "error_reporting=E_ALL & ~E_DEPRECATED" "${nc_base}/updater/updater.phar" -n; then
 		logger "- ERROR: updater.phar failed"
 		exit 1
 	fi
@@ -189,18 +276,51 @@ function occ_files_scan()
 }
 
 
+# Apply preview settings (idempotent). Existing max previews are reused by Nextcloud regardless of
+# their size, so the cache must be cleared when size or quality changes. The applied profile is kept in
+# a file next to this script and only written after a successful cleanup: no purge on every run,
+# and a failed cleanup is retried. Previews are then regenerated on demand.
+function occ_set_previews()
+{
+	local profile="x=${preview_max_x} y=${preview_max_y} jpeg_quality=${preview_jpeg_quality}"
+	local profile_file="${script_dir}/.preview-profile.${install_dir//\//_}"
+
+	logger "- Preview settings"
+	occ_run config:system:set preview_max_x --value="${preview_max_x}" --type=integer
+	occ_run config:system:set preview_max_y --value="${preview_max_y}" --type=integer
+	occ_run config:system:set preview_max_memory --value="${preview_max_memory}" --type=integer
+	occ_run config:system:set preview_max_filesize_image --value="${preview_max_filesize_image}" --type=integer
+	# -n: no confirmation prompt if the key is already stored with another type
+	occ_run -n config:app:set preview jpeg_quality --value="${preview_jpeg_quality}" --type=integer
+
+	if [[ -f "${profile_file}" ]] && [[ "$(cat "${profile_file}")" == "${profile}" ]]; then
+		logger "- preview cache already built with: ${profile}"
+		return 0
+	fi
+
+	logger "- preview profile is new (${profile}): clearing preview cache once, this may take a while"
+	occ_run preview:cleanup
+	echo "${profile}" > "${profile_file}"
+}
+
+
 # Script Runtime
 
 test_installations
 #logger "– Script running with \e[96m$installations in $account_base"
 
+installation_count=0
+
 while IFS= read -r install_dir || [[ -n "${install_dir}" ]]; do
+	# Strip Windows line ending
+	install_dir="${install_dir%$'\r'}"
 	# Skip empty lines, whitespace-only lines, and # comments
 	[[ "${install_dir}" =~ ^[[:space:]]*$ ]] && continue
 	[[ "${install_dir}" =~ ^[[:space:]]*# ]] && continue
 
 	update_available=0
 	nc_base="${account_base}/${install_dir}"
+	installation_count=$((installation_count + 1))
 
 	logger " "
 	logger "=================================="
@@ -210,11 +330,14 @@ while IFS= read -r install_dir || [[ -n "${install_dir}" ]]; do
 	logger "- nextcloud base dir: \e[32m${nc_base}"
 	logger "=================================="
 
+	check_installation
+
 	logger "- chmod 744 ${nc_base}/occ"
 	chmod 744 "${nc_base}/occ"
 
 	set_php_limit
 	set_uploadsize_executiontime
+	set_opcache_user_ini
 	occ_add_indices
 	occ_update_check
 
@@ -234,11 +357,22 @@ while IFS= read -r install_dir || [[ -n "${install_dir}" ]]; do
 			# occ_upgrade # we are using the direct command above for now
 			
 			logger " "
-			logger "- Post-update treatment: Reset memory limits, upload sizes and executions times according to custom specs"
+			logger "- Post-update treatment: Reset memory limits, upload sizes, execution times, and opcache.enable per enable_opcache_in_user_ini"
 			set_php_limit
 			set_uploadsize_executiontime
+			set_opcache_user_ini
+			# The new core version may need indices/columns the old one did not know
+			occ_add_indices
 			occ_files_scan
 
 		fi
 	fi
+
+	logger " "
+	occ_set_previews
 done < "${installations}"
+
+if [[ "${installation_count}" -eq 0 ]]; then
+	logger "- ERROR: no installations configured in ${installations}"
+	exit 1
+fi

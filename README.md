@@ -1,40 +1,86 @@
 # all-inkl-nc-updater
+
 Autoupdater for nextcloud installations of all-inkl.com customers
 
+Fork of [dartcafe/all-inkl-nc-updater](https://github.com/dartcafe/all-inkl-nc-updater) with stricter error handling and some opinionated settings. If you only need the basic updater, use the original.
+
 This script
-- sets the memory_limit in .user.ini
-- makes sure, missing indices and columns are added
+
+- sets memory_limit, upload_max_filesize and max_execution_time in .user.ini, if not set yet
+- adds missing OPcache lines to .user.ini and sets `opcache.enable` on every run
+- makes sure, missing indices and columns are added (before updates and again after a core update)
 - updates apps, if available
 - updates the nextcloud instance
-- allow eval() for defined installations
+- sets preview size, limits and JPEG quality (see below)
 - supports multiple instances inside one hoster account
+- checks the configured paths first and stops at the first failed command
+
+## Settings you should check
+
+All settings are variables at the top of `update.sh`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `php_vs` | `85` | PHP CLI version, `85` calls `php85` |
+| `php_memory_limit` | `1024M` | used for occ and for .user.ini |
+| `upload_max_filesize`, `max_execution_time` | `2048M`, `800` | only written if missing |
+| `enable_opcache_in_user_ini` | `0` | forces `opcache.enable` to 0 or 1 |
+| `preview_max_x`, `preview_max_y` | `1024` | largest preview in pixels |
+| `preview_max_memory`, `preview_max_filesize_image` | `1024`, `256` | limits in MB |
+| `preview_jpeg_quality` | `75` | JPEG quality of previews |
+
+**Previews:** the script overwrites existing preview settings. When size or quality differ from the last run, it runs `occ preview:cleanup` once. This deletes all generated previews, not your files; Nextcloud creates them again on demand. The applied values are stored in `.preview-profile.<installation>` next to the script.
 
 Make sure, that this script runs on your installation. It works for me. Use it on your own risk!
 Before the first run, edit your installations.txt as described below and in the updater script.
 To update call the update.sh file
 
 # Important changes
-* moved the installations.txt to the script directory
+
+- Moved the installations.txt to the script directory
+- Patching $evalScriptAllowed is not necessary anymore and got removed
+- 0.8: path checks, Windows line endings in installations.txt allowed, indices are also added after a core update
+- 0.7: preview settings
+- 0.6: OPcache lines in .user.ini
+- 0.5: stops at the first failed command
 
 # Installation
+
 ## Via git (recommended)
-* log in to your server via ssh
-* create a new directory in your account i.e. /helpers
-* call `git clone https://github.com/dartcafe/all-inkl-nc-updater.git`
-* cd into the new created directory (`cd helpers/all-inkl-nc-updater` in this example)
-* call `chmod 744 ./all-inkl-nc-updater/update.sh`
-* call `touch installations.txt`
-* call `touch alloweval.txt`
-* open installations.txt in your editor and enter your installations relative to your accounts root
-  * i.e. if your install directory (nextcloud root) is /www/htdocs/w000000/domain.com/nextcloud
-  * then add "domain.com/nextcloud" to the `installations.txt`
-  * for multiple installations add more lines with the correct path to the installation (see `installations.txt.sample`)
-* open alloweval.txt and add your installations, where eval() should be allowed
-  * the schema is identical to installations.txt
-## get updates (via git)
-* log in to your server via ssh
-* cd into the directory created above (`cd helpers` in this example)
-* call `chmod 644 ./all-inkl-nc-updater/update.sh`
-* call `git pull`
-* call `git fetch`
-* call `chmod 744 ./all-inkl-nc-updater/update.sh`
+
+- log into your server via ssh
+- create a new directory in your account i.e. /helpers
+- cd into it
+- clone the repository
+- make the script executable
+- create the definition file
+  ```shell
+  mkdir helpers
+  cd helpers
+  git clone https://github.com/Playnary/all-inkl-nc-updater.git
+  chmod 744 ./all-inkl-nc-updater/update.sh
+  touch ./all-inkl-nc-updater/installations.txt
+  ```
+- open installations.txt in your editor and enter your installations relative to your accounts root
+  - i.e. if your install directory (nextcloud root) is /www/htdocs/w000000/domain.com/nextcloud
+  - then add "domain.com/nextcloud" to the `installations.txt`
+  - for multiple installations add more lines with the correct path to the installation (see [`installations.txt.sample`](https://github.com/Playnary/all-inkl-nc-updater/blob/master/installations.txt.sample))
+
+## Get updates (via git)
+
+- log in to your server via ssh
+- cd into the script directory cloned by git (`helpers/all-inkl-nc-updater` in this example)
+  ```shell
+  cd helpers/all-inkl-nc-updater
+  ```
+- execute the following commands:
+  ```shell
+  chmod 644 update.sh
+  git fetch
+  git pull
+  chmod 744 update.sh
+  ```
+- You may want to remove alloweval.txt
+  ```shell
+  rm ./alloweval.txt
+  ```
