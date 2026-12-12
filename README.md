@@ -35,10 +35,36 @@ Make sure, that this script runs on your installation. It works for me. Use it o
 Before the first run, edit your installations.txt as described below and in the updater script.
 To update call the update.sh file
 
+# Cleaning up after updates: remove-backups.sh
+
+A separate, interactive script for one installation. Run it by hand after a successful update; it can take a long time on large instances.
+
+```shell
+chmod 744 remove-backups.sh
+./remove-backups.sh                        # the only entry of installations.txt
+./remove-backups.sh domain.com/nextcloud   # or name the installation
+```
+
+Without asking, it
+
+- rescans all user files (`occ files:scan --all`) and adds missing indices and columns
+- runs `occ maintenance:repair` and works off orphaned calendar/contact rows
+- cleans up the calendar trash bin past its retention time
+- **sets `activity_expire_days` to 30** and deletes older activity entries
+- runs `OPTIMIZE TABLE` on the `calendarchanges` and `activity` tables (MySQL/MariaDB only)
+
+After a confirmation (y/n) each, it
+
+- deletes the backups of the Nextcloud updater. You need them to go back to the previous version, so check your updated instance first
+- deletes **all file versions of all users** (`occ version:cleanup`)
+
+The trash bin is only shown, not emptied. Like `update.sh`, the script calls `php85`; change `php_vs` at the top if needed.
+
 # Important changes
 
 - Moved the installations.txt to the script directory
 - Patching $evalScriptAllowed is not necessary anymore and got removed
+- Added remove-backups.sh 2.0
 - 0.8: path checks, Windows line endings in installations.txt allowed, indices are also added after a core update
 - 0.7: preview settings
 - 0.6: OPcache lines in .user.ini
